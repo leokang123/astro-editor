@@ -118,6 +118,12 @@ Write the **answer** here.
 
 In Preview, click a summary to toggle its answer. **Expand All** and **Collapse All** also affect nested sections. These controls leave the Markdown unchanged. Use `<details open>` in the file to start a section expanded.
 
+### Check Links & Images
+
+Click **Check Links & Images** (magnifying glass with a checkmark) in the toolbar to scan posts in the sidebar. The current post includes unsaved edits. Use **Rescan** first if files have changed outside the app. Click a result to open the source post. Line numbers count from the start of the Markdown body.
+
+The check covers AstroPaper `/posts/…` routes, relative `.md` links, local Markdown images, quoted HTML image sources and local `ogImage` paths. It skips external URLs and does not validate section anchors. It runs only on request and does not modify files.
+
 ### Known Preview Limitations
 
 The in-app preview currently renders Markdown with a line-based parser. AST-based renderers such as `swift-markdown` parse the document structure first, so they can handle nested Markdown more reliably. Because of this difference, some Markdown syntax inside lists, code blocks, or complex nested documents may not render the same way in the app preview.

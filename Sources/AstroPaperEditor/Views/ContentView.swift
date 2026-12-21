@@ -62,6 +62,15 @@ struct ContentView: View {
                 }
 
                 Button {
+                    store.activeSheet = .linkCheck
+                } label: {
+                    Label("Check Links & Images", systemImage: "checkmark.magnifyingglass")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Check Links & Images")
+                .disabled(!store.hasProject)
+
+                Button {
                     store.rescan()
                 } label: {
                     Label("Rescan", systemImage: "arrow.clockwise")
@@ -115,6 +124,8 @@ struct ContentView: View {
                     onRefreshGitStatus: store.refreshGitStatus,
                     onCommitAndPush: store.commitAndPush
                 )
+            case .linkCheck:
+                LinkCheckSheet(store: store)
             case .featuredDocuments:
                 FeaturedDocumentsSheet(store: store, activeSheet: $store.activeSheet)
             }

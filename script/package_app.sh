@@ -3,8 +3,8 @@ set -euo pipefail
 
 APP_NAME="AstroPaperEditor"
 BUNDLE_ID="dev.jeonghoon.AstroPaperEditor"
-APP_VERSION="0.6.3"
-BUILD_NUMBER="64"
+APP_VERSION="0.6.4"
+BUILD_NUMBER="65"
 MIN_SYSTEM_VERSION="13.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1163,6 +1163,12 @@ final class BlogStore: ObservableObject {
         statusText = "Saved social links"
     }
 
+    func checkLinks() async throws -> [LinkIssue] {
+        var draft = currentDocument
+        documentSession.flushDrafts(to: &draft)
+        return try await LinkCheckService().check(root: projectRoot, tree: tree, draft: draft)
+    }
+
     func postLinkDocuments() async throws -> [PostLinkDocument] {
         try await fileService.postLinkDocuments(in: tree, excluding: currentDocument?.relativePath)
     }
