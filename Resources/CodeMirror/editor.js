@@ -467,6 +467,40 @@ window.astroPaperEditor = {
     currentFindQuery = query || currentFindQuery;
     return replaceAll(currentFindQuery, replacement || "");
   },
+  headings() {
+    const headings = [];
+    let line = 0, fence = "", math = false;
+    for (const raw of view.state.doc.iterLines()) {
+      line++;
+      const text = raw.trim();
+      if (fence) {
+        if (text.startsWith(fence)) fence = "";
+        continue;
+      }
+      if (text === "$$") {
+        math = !math;
+        continue;
+      }
+      if (math) continue;
+      const start = text.match(/^(`{3,}|~{3,})/);
+      if (start) {
+        fence = start[1];
+        continue;
+      }
+      const match = text.match(/^(#{1,6})(?!#)\s*(.+)$/);
+      if (match) headings.push({line, level: match[1].length, title: match[2]});
+    }
+    return headings;
+  },
+  jumpToHeading(line) {
+    if (line < 1 || line > view.state.doc.lines) return;
+    const anchor = view.state.doc.line(line).from;
+    view.dispatch({
+      selection: {anchor},
+      effects: EditorView.scrollIntoView(anchor, {y: "start"})
+    });
+    view.focus();
+  },
   scrollToSourcePosition(position) {
     const targetPosition = Math.max(Number(position) || 1, 1);
     const lineNumber = Math.min(Math.max(Math.floor(targetPosition), 1), view.state.doc.lines);

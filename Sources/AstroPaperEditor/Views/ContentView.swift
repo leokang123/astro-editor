@@ -64,7 +64,7 @@ struct ContentView: View {
                 Button {
                     store.activeSheet = .linkCheck
                 } label: {
-                    Label("Check Links & Images", systemImage: "checkmark.magnifyingglass")
+                    Label("Check Links & Images", systemImage: "doc.text.magnifyingglass")
                         .labelStyle(.iconOnly)
                 }
                 .help("Check Links & Images")

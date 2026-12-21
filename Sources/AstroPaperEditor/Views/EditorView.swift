@@ -98,6 +98,8 @@ private final class EditorPaneContainerView: NSView {
 }
 
 struct EditorView: View {
+    @State private var outline: DocumentOutline?
+    @State private var showOutline = false
     @State private var showPostLinkPicker = false
     @State private var pendingPostLink: PostLinkDocument?
     @State private var insertDetails: (() -> Void)?
@@ -171,6 +173,19 @@ struct EditorView: View {
                                 Label("Close", systemImage: "xmark.circle")
                             }
                             .help("Discard this unavailable document and return to the project picker")
+                        }
+                        Button {
+                            showOutline = true
+                        } label: {
+                            Label("Table of Contents", systemImage: "list.bullet.indent")
+                                .labelStyle(.iconOnly)
+                        }
+                        .help("Table of Contents")
+                        .disabled(outline?.documentID != documentID || outline?.mode != editorMode)
+                        .popover(isPresented: $showOutline, arrowEdge: .bottom) {
+                            if let outline {
+                                OutlinePopover(outline: outline)
+                            }
                         }
                         if editorMode == .edit {
                             Button {
@@ -248,8 +263,9 @@ struct EditorView: View {
                                 onFindStatusChange: { current, total, replacementCount in
                                     onFindStatusChange(current, total, replacementCount)
                                 },
-                                onEditorReady: {
+                                onEditorReady: { webView in
                                     guard editorMode == .edit else { return }
+                                    outline = DocumentOutline(documentID: documentID, mode: .edit, webView: webView)
                                     previewReadyDocumentID = nil
                                 }
                             )
@@ -264,8 +280,9 @@ struct EditorView: View {
                                         onSourcePositionChange(position)
                                     },
                                     onOpenPostLink: onOpenPostLink,
-                                    onPreviewReady: { toggle in
+                                    onPreviewReady: { toggle, webView in
                                         guard editorMode == .preview else { return }
+                                        outline = DocumentOutline(documentID: documentID, mode: .preview, webView: webView)
                                         setAllDetails = toggle
                                         previewReadyDocumentID = documentID
                                     }
@@ -279,9 +296,11 @@ struct EditorView: View {
                     }
                 }
                 .onChange(of: documentID) { _ in
+                    showOutline = false
                     previewReadyDocumentID = nil
                 }
                 .onChange(of: editorMode) { mode in
+                    showOutline = false
                     if mode == .preview {
                         previewReadyDocumentID = nil
                     }

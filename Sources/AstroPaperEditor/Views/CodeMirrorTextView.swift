@@ -22,7 +22,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
     var onTogglePreview: (() -> Void)?
     var onFindRequested: (() -> Void)?
     var onFindStatusChange: ((Int, Int, Int?) -> Void)?
-    var onEditorReady: () -> Void
+    var onEditorReady: (WKWebView?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -112,7 +112,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
         var onTogglePreview: (() -> Void)?
         var onFindRequested: (() -> Void)?
         var onFindStatusChange: ((Int, Int, Int?) -> Void)?
-        var onEditorReady: () -> Void
+        var onEditorReady: (WKWebView?) -> Void
         var onRegisterDetailsInserter: (((() -> Void)?) -> Void)?
         var onRegisterPostLinkInserter: ((((PostLinkDocument) -> Void)?) -> Void)?
         weak var webView: WKWebView?
@@ -138,7 +138,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
             onTogglePreview: (() -> Void)?,
             onFindRequested: (() -> Void)?,
             onFindStatusChange: ((Int, Int, Int?) -> Void)?,
-            onEditorReady: @escaping () -> Void
+            onEditorReady: @escaping (WKWebView?) -> Void
         ) {
             self.documentID = documentID
             self.cachedText = text
@@ -209,7 +209,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
                 if isActive {
                     scrollToSourcePosition(sourcePosition)
                     DispatchQueue.main.async { [weak self] in
-                        self?.onEditorReady()
+                        self?.onEditorReady(self?.webView)
                     }
                 }
             }
@@ -248,7 +248,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
                 onRegisterPostLinkInserter? { [weak self] document in
                     self?.insertPostLink(document)
                 }
-                onEditorReady()
+                onEditorReady(webView)
             case "textChanged":
                 let text: String?
                 if let payload = message.body as? [String: Any] {

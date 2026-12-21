@@ -14,8 +14,8 @@ Download the latest build from GitHub Releases:
 
 The release includes:
 
-- `AstroPaperEditor-v0.5.8.dmg`
-- `AstroPaperEditor-v0.5.8.zip`
+- `AstroPaperEditor-v0.6.5.dmg`
+- `AstroPaperEditor-v0.6.5.zip`
 
 Open the DMG and move `AstroPaperEditor.app` to your Applications folder.
 
@@ -118,9 +118,13 @@ Write the **answer** here.
 
 In Preview, click a summary to toggle its answer. **Expand All** and **Collapse All** also affect nested sections. These controls leave the Markdown unchanged. Use `<details open>` in the file to start a section expanded.
 
+### Table of Contents
+
+Click the indented list icon in the document bar to see headings from the current post. In Edit mode, choosing a heading moves the cursor to its line, including unsaved edits. In Preview, choosing a heading opens any enclosing details sections and scrolls to the heading. The outline is collected when you open it.
+
 ### Check Links & Images
 
-Click **Check Links & Images** (magnifying glass with a checkmark) in the toolbar to scan posts in the sidebar. The current post includes unsaved edits. Use **Rescan** first if files have changed outside the app. Click a result to open the source post. Line numbers count from the start of the Markdown body.
+Click **Check Links & Images** (document with a magnifying glass) in the toolbar to scan posts in the sidebar. The current post includes unsaved edits. Use **Rescan** first if files have changed outside the app. Click a result to open the source post. Line numbers count from the start of the Markdown body.
 
 The check covers AstroPaper `/posts/…` routes, relative `.md` links, local Markdown images, quoted HTML image sources and local `ogImage` paths. It skips external URLs and does not validate section anchors. It runs only on request and does not modify files.
 

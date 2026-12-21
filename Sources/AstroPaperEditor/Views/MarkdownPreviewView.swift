@@ -11,7 +11,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let isActive: Bool
     var onSourcePositionChange: (Double) -> Void
     var onOpenPostLink: (URL) -> Void
-    var onPreviewReady: (DetailsToggle?) -> Void
+    var onPreviewReady: (DetailsToggle?, WKWebView?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSourcePositionChange: onSourcePositionChange, onOpenPostLink: onOpenPostLink, onPreviewReady: onPreviewReady)
@@ -232,6 +232,25 @@ struct MarkdownPreviewView: NSViewRepresentable {
           }
           window.scrollTo({ top });
         };
+        const headings = () => Array.from(
+          document.querySelectorAll("main :is(h1,h2,h3,h4,h5,h6)[data-source-line]"),
+          element => ({
+            line: Number(element.dataset.sourceLine),
+            level: Number(element.tagName[1]),
+            title: element.textContent.trim()
+          })
+        );
+        const jumpToHeading = line => {
+          const heading = document.querySelector('main :is(h1,h2,h3,h4,h5,h6)[data-source-line="' + line + '"]');
+          if (!heading) return;
+          endRestore();
+          for (let parent = heading.closest("details"); parent; parent = parent.parentElement.closest("details")) {
+            parent.open = true;
+          }
+          invalidatePositions();
+          heading.scrollIntoView({ block: "start" });
+          scheduleReport();
+        };
         const setActive = active => {
           isActive = Boolean(active);
         };
@@ -247,7 +266,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           }
         };
         const isRestoreTokenActive = token => isRestoring && token === restoreToken;
-        return { setAllDetails, hasDetails: details.length > 0, sourcePositionForPageOffset, scrollToSourcePosition, setActive, beginRestore, endRestore, isRestoreTokenActive };
+        return { headings, jumpToHeading, setAllDetails, hasDetails: details.length > 0, sourcePositionForPageOffset, scrollToSourcePosition, setActive, beginRestore, endRestore, isRestoreTokenActive };
       })();
       const report = () => {
         scheduled = false;
@@ -311,10 +330,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var reportedSourcePosition: Double?
         var onSourcePositionChange: (Double) -> Void
         var onOpenPostLink: (URL) -> Void
-        var onPreviewReady: (DetailsToggle?) -> Void
+        var onPreviewReady: (DetailsToggle?, WKWebView?) -> Void
         let resourceSchemeHandler = PreviewResourceSchemeHandler()
 
-        init(onSourcePositionChange: @escaping (Double) -> Void, onOpenPostLink: @escaping (URL) -> Void, onPreviewReady: @escaping (DetailsToggle?) -> Void) {
+        init(onSourcePositionChange: @escaping (Double) -> Void, onOpenPostLink: @escaping (URL) -> Void, onPreviewReady: @escaping (DetailsToggle?, WKWebView?) -> Void) {
             self.onSourcePositionChange = onSourcePositionChange
             self.onOpenPostLink = onOpenPostLink
             self.onPreviewReady = onPreviewReady
@@ -347,11 +366,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
             } else if message.name == "previewReady" {
                 guard isActive else { return }
                 if message.body as? Bool == true, let webView = message.webView {
-                    onPreviewReady { [weak webView] open in
+                    onPreviewReady({ [weak webView] open in
                         webView?.evaluateJavaScript("window.astroPaperScrollSync?.setAllDetails(\(open));")
-                    }
+                    }, webView)
                 } else {
-                    onPreviewReady(nil)
+                    onPreviewReady(nil, message.webView)
                 }
             } else if message.name == "sourcePosition", let position = message.body as? Double {
                 reportedSourcePosition = position
