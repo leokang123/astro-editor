@@ -4,6 +4,8 @@ struct FeaturedDocumentsSheet: View {
     @ObservedObject var store: BlogStore
     @Binding var activeSheet: ActiveSheet?
     @State private var documents: [FeaturedDocument] = []
+    @State private var refreshID = 0
+    @State private var isLoading = true
     @State private var message = ""
 
     var body: some View {
@@ -21,13 +23,16 @@ struct FeaturedDocumentsSheet: View {
                 Spacer()
 
                 Button {
-                    refresh()
+                    refreshID += 1
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
             }
 
-            if documents.isEmpty {
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 220)
+            } else if documents.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "star")
                         .font(.system(size: 32))
@@ -86,16 +91,20 @@ struct FeaturedDocumentsSheet: View {
         }
         .padding(20)
         .frame(minWidth: 560, minHeight: 360)
-        .onAppear(perform: refresh)
-    }
-
-    private func refresh() {
-        do {
-            documents = try store.featuredDocuments()
-            message = "Scanned current document tree"
-        } catch {
-            documents = []
-            message = error.localizedDescription
+        .task(id: refreshID) {
+            isLoading = true
+            message = ""
+            do {
+                let posts = try await store.featuredDocuments()
+                try Task.checkCancellation()
+                documents = posts
+                message = "Scanned current document tree"
+            } catch {
+                guard !Task.isCancelled else { return }
+                documents = []
+                message = error.localizedDescription
+            }
+            isLoading = false
         }
     }
 }

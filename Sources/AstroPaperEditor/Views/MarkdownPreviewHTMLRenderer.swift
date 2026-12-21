@@ -4,8 +4,24 @@ struct MarkdownPreviewHTMLRenderer {
     let document: BlogDocument
     let projectRoot: URL
 
+    private struct CodeBlocks {
+        var mermaid = false
+        var highlighted = false
+    }
+
+    // Run on the concurrent executor, with cancellation inherited from the preview task.
+    func renderPreview() async -> String {
+        autoreleasepool { html() }
+    }
+
     func html() -> String {
         let assets = PreviewAssets(projectRoot: projectRoot)
+        var code = CodeBlocks()
+        let body = renderMarkdown(document.body, code: &code)
+        let needsMath = [document.frontmatter.title, document.frontmatter.description, document.body].contains { text in
+            text.utf8.contains(UInt8(ascii: "$")) ||
+                (text.utf8.contains(UInt8(ascii: "\\")) && (text.contains("\\(") || text.contains("\\[")))
+        }
         return """
         <!doctype html>
         <html>
@@ -13,9 +29,9 @@ struct MarkdownPreviewHTMLRenderer {
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <base href="\(escapeHTML(projectBaseURLString))">
-          \(assets.katexStylesheetTag)
-          \(assets.katexFallbackStylesheetTag)
-          \(assets.highlightStylesheetTag)
+          \(needsMath ? assets.katexStylesheetTag : "")
+          \(needsMath ? assets.katexFallbackStylesheetTag : "")
+          \(code.highlighted ? assets.highlightStylesheetTag : "")
           <style>
             :root {
               color-scheme: light dark;
@@ -71,6 +87,25 @@ struct MarkdownPreviewHTMLRenderer {
             h2 { font-size: 1.55rem; }
             h3 { font-size: 1.25rem; }
             p { margin: 0 0 1em; }
+            details {
+              margin: 0.65em 0;
+              padding: 0 0.9em;
+              border: 1px solid var(--rule);
+              border-radius: 8px;
+            }
+            summary {
+              cursor: pointer;
+              padding: 0.7em 0;
+              color: var(--fg);
+              font-weight: 600;
+              word-break: keep-all;
+              overflow-wrap: anywhere;
+            }
+            summary::marker { color: var(--muted); }
+            details[open] > summary {
+              border-bottom: 1px solid var(--rule);
+              margin-bottom: 0.7em;
+            }
             ol, ul {
               margin: 0 0 1em 1.35em;
               padding-left: 1.2em;
@@ -151,12 +186,12 @@ struct MarkdownPreviewHTMLRenderer {
             <h1 class="title">\(escapeHTML(document.frontmatter.title))</h1>
             \(descriptionHTML)
             <hr>
-            \(renderMarkdown(document.body))
+            \(body)
           </main>
-          \(assets.katexScriptTag)
-          \(assets.katexAutoRenderScriptTag)
-          \(assets.mermaidScriptTag)
-          \(assets.highlightScriptTag)
+          \(needsMath ? assets.katexScriptTag : "")
+          \(needsMath ? assets.katexAutoRenderScriptTag : "")
+          \(code.mermaid ? assets.mermaidScriptTag : "")
+          \(code.highlighted ? assets.highlightScriptTag : "")
           <script>
             async function renderPreviewEnhancements() {
               if (window.renderMathInElement) {
@@ -216,13 +251,14 @@ struct MarkdownPreviewHTMLRenderer {
         return value.hasSuffix("/") ? value : value + "/"
     }
 
-    private func renderMarkdown(_ markdown: String, sourceLineOffset: Int = 0) -> String {
+    private func renderMarkdown(_ markdown: String, code blocks: inout CodeBlocks, sourceLineOffset: Int = 0) -> String {
         var html: [String] = []
         var paragraph: [String] = []
         var codeLines: [(line: Int, text: String)] = []
         var codeLanguage = ""
         var inCode = false
         var inBlockMath = false
+        var detailStarts: [Int] = []
         var blockMathLines: [String] = []
         var paragraphStartLine = 1
         var codeStartLine = 1
@@ -241,8 +277,10 @@ struct MarkdownPreviewHTMLRenderer {
         func flushCode() {
             let code = codeLines.map { $0.text }.joined(separator: "\n")
             if codeLanguage.lowercased() == "mermaid" {
+                blocks.mermaid = true
                 html.append("<div class=\"mermaid\"\(marker(codeStartLine))>\(escapeHTML(code))</div>")
             } else {
+                blocks.highlighted = true
                 let languageClass = codeLanguage.isEmpty ? "" : " class=\"language-\(escapeHTML(codeLanguage))\""
                 html.append("<pre\(marker(codeStartLine))><code\(languageClass)>\(escapeHTML(code))</code></pre>")
             }
@@ -253,9 +291,10 @@ struct MarkdownPreviewHTMLRenderer {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var index = 0
         while index < lines.count {
+            if Task.isCancelled { return "" }
             let line = lines[index]
             let sourceLine = index + 1
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            var trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.hasPrefix("```") {
                 if inCode {
@@ -303,6 +342,58 @@ struct MarkdownPreviewHTMLRenderer {
                 continue
             }
 
+            if trimmed.hasPrefix("<details>") || trimmed.hasPrefix("<details open>") {
+                let open = trimmed.hasPrefix("<details open>")
+                let rest = trimmed.dropFirst(open ? "<details open>".count : "<details>".count)
+                    .trimmingCharacters(in: .whitespaces)
+                if rest.isEmpty || rest.hasPrefix("<summary>") {
+                    flushParagraph()
+                    detailStarts.append(html.count)
+                    html.append("<details\(open ? " open" : "")\(marker(sourceLine))>")
+                    if rest.isEmpty {
+                        index += 1
+                        continue
+                    }
+                    trimmed = rest
+                }
+            }
+
+            if !detailStarts.isEmpty, trimmed == "</details>" {
+                flushParagraph()
+                detailStarts.removeLast()
+                html.append("</details>")
+                index += 1
+                continue
+            }
+
+            if !detailStarts.isEmpty, trimmed.hasPrefix("<summary>") {
+                var end = index
+                while !lines[end].contains("</summary>"), end + 1 < lines.count {
+                    let next = lines[end + 1].trimmingCharacters(in: .whitespaces)
+                    if (next.hasPrefix("<") && !next.hasPrefix("</summary>")) || next.hasPrefix("```") { break }
+                    end += 1
+                }
+                var summary = String(trimmed.dropFirst("<summary>".count))
+                if end > index {
+                    summary += " " + lines[(index + 1)...end].joined(separator: " ")
+                }
+                if let closing = summary.range(of: "</summary>") {
+                    flushParagraph()
+                    let title = summary[..<closing.lowerBound].trimmingCharacters(in: .whitespaces)
+                    html.append("<summary\(marker(sourceLine))>\(inlineHTML(title))</summary>")
+                    let rest = summary[closing.upperBound...].trimmingCharacters(in: .whitespaces)
+                    let closesBlock = rest.hasSuffix("</details>")
+                    let answer = closesBlock ? rest.dropLast("</details>".count).trimmingCharacters(in: .whitespaces) : rest
+                    if !answer.isEmpty { html.append("<p>\(inlineHTML(answer))</p>") }
+                    if closesBlock {
+                        html.append("</details>")
+                        detailStarts.removeLast()
+                    }
+                    index = end + 1
+                    continue
+                }
+            }
+
             if trimmed == "---" || trimmed == "***" {
                 flushParagraph()
                 html.append("<hr\(marker(sourceLine))>")
@@ -325,6 +416,8 @@ struct MarkdownPreviewHTMLRenderer {
             }
 
             if let rawHTML = rawHTMLLine(from: trimmed) {
+                if rawHTML.contains("mermaid") { blocks.mermaid = true }
+                if rawHTML.contains("<pre") { blocks.highlighted = true }
                 flushParagraph()
                 html.append(wrapSourceLine(rawHTML, line: sourceLine, sourceLineOffset: sourceLineOffset))
                 index += 1
@@ -345,7 +438,7 @@ struct MarkdownPreviewHTMLRenderer {
                 continue
             }
 
-            if let quote = blockquoteHTML(from: lines, startIndex: index, sourceLineOffset: sourceLineOffset) {
+            if let quote = blockquoteHTML(from: lines, startIndex: index, code: &blocks, sourceLineOffset: sourceLineOffset) {
                 flushParagraph()
                 html.append(quote.html)
                 index = quote.nextIndex
@@ -367,6 +460,10 @@ struct MarkdownPreviewHTMLRenderer {
         }
 
         if inCode { flushCode() }
+        // An unfinished block must not hide the remainder of a draft.
+        for start in detailStarts {
+            html[start] = "<details open>"
+        }
         if inBlockMath {
             html.append("<p\(marker(blockMathStartLine))>$$\(escapeHTML(blockMathLines.joined(separator: "\n")))$$</p>")
         }
@@ -384,15 +481,23 @@ struct MarkdownPreviewHTMLRenderer {
 
     private func inlineHTML(_ markdown: String) -> String {
         var html = escapeHTML(markdown)
-        html = replacePattern(Self.inlineCodeRegex, in: html, with: "<code>$1</code>")
-        html = replacePattern(Self.strongRegex, in: html, with: "<strong>$1</strong>")
-        html = replacePattern(Self.emphasisRegex, in: html, with: "<em>$1</em>")
-        html = replacePattern(Self.linkRegex, in: html, with: "<a href=\"$2\">$1</a>")
+        if html.utf8.contains(UInt8(ascii: "`")) {
+            html = replacePattern(Self.inlineCodeRegex, in: html, with: "<code>$1</code>")
+        }
+        if html.utf8.contains(UInt8(ascii: "*")) {
+            html = replacePattern(Self.strongRegex, in: html, with: "<strong>$1</strong>")
+            html = replacePattern(Self.emphasisRegex, in: html, with: "<em>$1</em>")
+        }
+        if html.utf8.contains(UInt8(ascii: "[")) {
+            html = replacePattern(Self.linkRegex, in: html, with: "<a href=\"$2\">$1</a>")
+        }
+        guard html.utf8.contains(UInt8(ascii: "\n")) else { return html }
         return html.replacingOccurrences(of: "\n", with: "<br>")
     }
 
     private func paragraphHTML(_ lines: [String], startLine: Int, sourceLineOffset: Int) -> String {
-        lines.enumerated()
+        if lines.count == 1 { return inlineHTML(lines[0]) }
+        return lines.enumerated()
             .map { offset, line in
                 let sourceLine = sourceLineOffset + startLine + offset
                 return "<span class=\"source-line-anchor\" data-source-line=\"\(sourceLine)\">\(inlineHTML(line))</span>"
@@ -413,7 +518,7 @@ struct MarkdownPreviewHTMLRenderer {
         return (hashes.count, text)
     }
 
-    private func blockquoteHTML(from lines: [String], startIndex: Int, sourceLineOffset: Int) -> (html: String, nextIndex: Int)? {
+    private func blockquoteHTML(from lines: [String], startIndex: Int, code: inout CodeBlocks, sourceLineOffset: Int) -> (html: String, nextIndex: Int)? {
         guard let firstLine = blockquoteLineContent(from: lines[startIndex]) else { return nil }
 
         var quoteLines = [firstLine]
@@ -426,7 +531,7 @@ struct MarkdownPreviewHTMLRenderer {
         }
 
         let innerMarkdown = quoteLines.joined(separator: "\n")
-        let innerHTML = renderMarkdown(innerMarkdown, sourceLineOffset: sourceLineOffset + startIndex)
+        let innerHTML = renderMarkdown(innerMarkdown, code: &code, sourceLineOffset: sourceLineOffset + startIndex)
         let sourceLine = sourceLineOffset + startIndex + 1
         return ("<blockquote\(sourceLineMarker(sourceLine))>\(innerHTML)</blockquote>", index)
     }
@@ -719,7 +824,11 @@ struct MarkdownPreviewHTMLRenderer {
     }
 
     private func escapeHTML(_ text: String) -> String {
-        text
+        guard text.utf8.contains(where: {
+            $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "<") ||
+                $0 == UInt8(ascii: ">") || $0 == UInt8(ascii: "\"")
+        }) else { return text }
+        return text
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

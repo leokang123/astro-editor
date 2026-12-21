@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum EditorPaneTab: String {
     case editor
+    case preparingPreview
     case preview
     case hidden
 }
@@ -53,7 +54,7 @@ private struct EditorPaneContainer: NSViewRepresentable {
 private final class EditorPaneContainerView: NSView {
     var visiblePane: EditorPaneTab = .editor {
         didSet {
-            needsLayout = true
+            if visiblePane != oldValue { needsLayout = true }
         }
     }
 
@@ -83,16 +84,24 @@ private final class EditorPaneContainerView: NSView {
 
     override func layout() {
         super.layout()
-        let visibleFrame = bounds
-        let stagedFrame = bounds.offsetBy(dx: -bounds.width - 10_000, dy: 0)
-        editorHost?.frame = visiblePane == .editor ? visibleFrame : stagedFrame
-        previewHost?.frame = visiblePane == .preview ? visibleFrame : stagedFrame
+        // Size the incoming preview before WebKit restores its scroll position.
+        layoutHost(editorHost, visible: visiblePane == .editor || visiblePane == .preparingPreview)
+        layoutHost(previewHost, visible: visiblePane == .preview, preparing: visiblePane == .preparingPreview || visiblePane == .hidden)
+    }
+
+    private func layoutHost(_ host: NSView?, visible: Bool, preparing: Bool = false) {
+        guard let host else { return }
+        var frame = visible || preparing || host.frame.isEmpty ? bounds : host.frame
+        if !visible { frame.origin.x = -frame.width - 10_000 }
+        if host.frame != frame { host.frame = frame }
     }
 }
 
 struct EditorView: View {
     @State private var showPostLinkPicker = false
     @State private var pendingPostLink: PostLinkDocument?
+    @State private var insertDetails: (() -> Void)?
+    @State private var setAllDetails: MarkdownPreviewView.DetailsToggle?
     @State private var insertPostLink: ((PostLinkDocument) -> Void)?
     @State private var previewReadyDocumentID: String?
     @FocusState private var findFieldIsFocused: Bool
@@ -123,7 +132,7 @@ struct EditorView: View {
     var onRegisterBodyProvider: (((() -> String?)?) -> Void)
     var onRegisterSourcePositionProvider: (((() -> Double?)?) -> Void)
     var onInsertImages: ([PastedImage]) -> String
-    var onLoadPostLinks: () throws -> [PostLinkDocument]
+    var onLoadPostLinks: () async throws -> [PostLinkDocument]
     var onOpenPostLink: (URL) -> Void
     var onSourcePositionChange: (Double) -> Void
     var onFindRequested: () -> Bool
@@ -144,7 +153,7 @@ struct EditorView: View {
                 let isPreviewDocumentSwitch = editorMode == .preview && previewDocumentID != documentID
                 let visiblePane: EditorPaneTab = editorMode == .edit
                     ? .editor
-                    : (previewIsReady ? .preview : (isPreviewDocumentSwitch ? .hidden : .editor))
+                    : (previewIsReady ? .preview : (isPreviewDocumentSwitch ? .hidden : .preparingPreview))
                 VStack(spacing: 0) {
                     HStack {
                         Image(systemName: "doc.text")
@@ -153,6 +162,7 @@ struct EditorView: View {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .layoutPriority(-1)
                         Spacer()
                         if !hasProject {
                             Button {
@@ -162,13 +172,26 @@ struct EditorView: View {
                             }
                             .help("Discard this unavailable document and return to the project picker")
                         }
-                        Button {
-                            showPostLinkPicker = true
-                        } label: {
-                            Label("Insert Post Link", systemImage: "link")
+                        if editorMode == .edit {
+                            Button {
+                                insertDetails?()
+                            } label: {
+                                Label("Insert Details", systemImage: "rectangle.expand.vertical")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .disabled(!hasProject || insertDetails == nil)
+                            .help("Insert a collapsible section or wrap selected text")
+                            Button {
+                                showPostLinkPicker = true
+                            } label: {
+                                Label("Insert Post Link", systemImage: "link")
+                            }
+                            .disabled(!hasProject || insertPostLink == nil)
+                            .help("Search for a post and insert its link at the cursor")
+                        } else if previewIsReady, let setAllDetails {
+                            Button("Expand All") { setAllDetails(true) }
+                            Button("Collapse All") { setAllDetails(false) }
                         }
-                        .disabled(!hasProject || editorMode != .edit || insertPostLink == nil)
-                        .help("Search for a post and insert its link at the cursor")
                         Button {
                             onTogglePreview()
                         } label: {
@@ -194,7 +217,7 @@ struct EditorView: View {
                                 text: document.body,
                                 targetSourcePosition: editorSourcePosition,
                                 isActive: editorMode == .edit,
-                                findQuery: findQuery,
+                                findQuery: isFindVisible ? findQuery : "",
                                 findDirection: findDirection,
                                 findGeneration: findGeneration,
                                 replaceText: replaceText,
@@ -212,6 +235,7 @@ struct EditorView: View {
                                 onInsertImages: { images in
                                     onInsertImages(images)
                                 },
+                                onRegisterDetailsInserter: { insertDetails = $0 },
                                 onRegisterPostLinkInserter: { inserter in
                                     insertPostLink = inserter
                                 },
@@ -240,8 +264,9 @@ struct EditorView: View {
                                         onSourcePositionChange(position)
                                     },
                                     onOpenPostLink: onOpenPostLink,
-                                    onPreviewReady: {
+                                    onPreviewReady: { toggle in
                                         guard editorMode == .preview else { return }
+                                        setAllDetails = toggle
                                         previewReadyDocumentID = documentID
                                     }
                                 )

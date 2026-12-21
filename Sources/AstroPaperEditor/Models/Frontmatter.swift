@@ -63,18 +63,30 @@ struct Frontmatter: Equatable {
     }
 
     static func parseFrontmatter(from markdown: String, fallbackTitle: String) -> Frontmatter {
+        guard let yaml = header(in: markdown) else { return fallback(fallbackTitle: fallbackTitle) }
+        return parseYAML(yaml, fallbackTitle: fallbackTitle)
+    }
+
+    static func postSummary(from markdown: String, fallbackTitle: String) -> (title: String, featured: Bool, slug: String?) {
+        guard let yaml = header(in: markdown) else { return (fallbackTitle, false, nil) }
+        let lines = normalizedFieldLines(yaml, fields: ["title"])
+        let title = lines.last { $0.hasPrefix("title:") }.map(scalarValue) ?? fallbackTitle
+        let featured = lines.last { $0.hasPrefix("featured:") }.flatMap(boolValue) ?? false
+        return (title, featured, postLinkSlug(in: lines))
+    }
+
+    private static func header(in markdown: String) -> String? {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         guard normalized.hasPrefix("---\n") else {
-            return fallback(fallbackTitle: fallbackTitle)
+            return nil
         }
 
         let searchStart = normalized.index(normalized.startIndex, offsetBy: 4)
         guard let closeRange = normalized.range(of: "\n---", range: searchStart..<normalized.endIndex) else {
-            return fallback(fallbackTitle: fallbackTitle)
+            return nil
         }
 
-        let yaml = String(normalized[searchStart..<closeRange.lowerBound])
-        return parseYAML(yaml, fallbackTitle: fallbackTitle)
+        return String(normalized[searchStart..<closeRange.lowerBound])
     }
 
     private static func parseYAML(_ yaml: String, fallbackTitle: String) -> Frontmatter {
@@ -195,7 +207,11 @@ struct Frontmatter: Equatable {
     }
 
     var postLinkSlug: String? {
-        guard let line = extraLines.first(where: { $0.hasPrefix("slug:") }) else { return nil }
+        Self.postLinkSlug(in: extraLines)
+    }
+
+    private static func postLinkSlug(in lines: [String]) -> String? {
+        guard let line = lines.first(where: { $0.hasPrefix("slug:") }) else { return nil }
         let value = Self.scalarValue(from: line)
         if value.hasPrefix("'"), value.hasSuffix("'"), value.count >= 2 {
             return String(value.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
@@ -209,10 +225,9 @@ struct Frontmatter: Equatable {
     }
 
     // Collapse valid multiline fields before the line-oriented editor reads them.
-    private static func normalizedFieldLines(_ yaml: String) -> [String] {
+    private static func normalizedFieldLines(_ yaml: String, fields: [String] = ["title", "description", "ogImage", "pubDatetime", "modDatetime"]) -> [String] {
         let lines = yaml.components(separatedBy: "\n")
         guard (try? Yams.compose(yaml: yaml)) != nil else { return lines }
-        let fields = ["title", "description", "ogImage", "pubDatetime", "modDatetime"]
         var result: [String] = []
         var index = 0
         while index < lines.count {

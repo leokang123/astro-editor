@@ -3,13 +3,15 @@ import SwiftUI
 import WebKit
 
 struct MarkdownPreviewView: NSViewRepresentable {
+    typealias DetailsToggle = (Bool) -> Void
+
     let document: BlogDocument
     let projectRoot: URL
     let sourcePosition: Double
     let isActive: Bool
     var onSourcePositionChange: (Double) -> Void
     var onOpenPostLink: (URL) -> Void
-    var onPreviewReady: () -> Void
+    var onPreviewReady: (DetailsToggle?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSourcePositionChange: onSourcePositionChange, onOpenPostLink: onOpenPostLink, onPreviewReady: onPreviewReady)
@@ -45,6 +47,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.onSourcePositionChange = onSourcePositionChange
         context.coordinator.onOpenPostLink = onOpenPostLink
         context.coordinator.onPreviewReady = onPreviewReady
+        // Keep the loaded document as the comparison point until Preview is requested.
+        guard isActive else {
+            if didChangeActiveState {
+                context.coordinator.cancelRender()
+                context.coordinator.setPreviewActive(false, in: webView)
+            }
+            return
+        }
         context.coordinator.resourceSchemeHandler.projectRoot = projectRoot.standardizedFileURL
         let metadataKey = [
             document.fileURL.path,
@@ -53,11 +63,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         ].joined(separator: "\u{1F}")
 
         guard context.coordinator.metadataKey != metadataKey || context.coordinator.body != document.body else {
+            guard !context.coordinator.isLoading else { return }
             if didChangeActiveState {
-                context.coordinator.setPreviewActive(isActive, in: webView)
-                if isActive {
-                    context.coordinator.scrollToSourcePosition(in: webView)
-                }
+                context.coordinator.setPreviewActive(true, in: webView)
+                context.coordinator.scrollToSourcePosition(in: webView)
                 return
             }
             if previousSourcePosition != sourcePosition {
@@ -72,14 +81,19 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.metadataKey = metadataKey
         context.coordinator.body = document.body
 
-        if didChangeActiveState {
-            context.coordinator.setPreviewActive(isActive, in: webView)
+        let coordinator = context.coordinator
+        coordinator.renderTask?.cancel()
+        let renderer = MarkdownPreviewHTMLRenderer(document: document, projectRoot: projectRoot)
+        coordinator.renderTask = Task { @MainActor [weak coordinator, weak webView, projectRoot] in
+            let html = await renderer.renderPreview()
+            guard !Task.isCancelled, let coordinator, let webView else { return }
+            coordinator.renderTask = nil
+            coordinator.navigation = webView.loadHTMLString(html, baseURL: projectRoot)
         }
-        let html = MarkdownPreviewHTMLRenderer(document: document, projectRoot: projectRoot).html()
-        webView.loadHTMLString(html, baseURL: projectRoot)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelRender()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sourcePosition")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "previewReady")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "openPostLink")
@@ -100,7 +114,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
     });
     """
 
-    private static let sourcePositionScript = """
+    static let sourcePositionScript = """
     (() => {
       var scheduled = false;
       var lastReportTime = 0;
@@ -112,35 +126,63 @@ struct MarkdownPreviewView: NSViewRepresentable {
       var restoreToken = 0;
       const canReport = () => isActive && !isRestoring && !isResizing;
       window.astroPaperScrollSync = (() => {
-        var cachedMarkers = null;
-        const clampedProgress = value => Math.max(0, Math.min(1, value));
-        const markerEntries = () => {
-          if (cachedMarkers) return cachedMarkers;
-          cachedMarkers = Array.from(document.querySelectorAll("[data-source-line]"))
-            .map(element => ({ element, line: Number(element.dataset.sourceLine || "1") }))
-            .filter(entry => Number.isFinite(entry.line));
-          return cachedMarkers;
+        let cachedEntries = null;
+        const invalidatePositions = () => { cachedEntries = null; };
+        new ResizeObserver(invalidatePositions).observe(document.body);
+        document.addEventListener("load", invalidatePositions, true);
+        document.fonts.addEventListener("loadingdone", invalidatePositions);
+        Promise.resolve(window.previewEnhancementsReady).then(invalidatePositions, invalidatePositions);
+        const details = document.querySelectorAll("details");
+        const markerSelector = details.length
+          ? "[data-source-line]:not(details:not([open]) > :not(summary), details:not([open]) > :not(summary) *)"
+          : "[data-source-line]";
+        const setAllDetails = open => {
+          endRestore();
+          for (const element of details) {
+            if (element.open !== open) element.open = open;
+          }
+          invalidatePositions();
         };
+        if (details.length) {
+          document.addEventListener("toggle", event => {
+            if (event.target.tagName !== "DETAILS") return;
+            invalidatePositions();
+            scheduleReport();
+          }, true);
+        }
+        const clampedProgress = value => Math.max(0, Math.min(1, value));
+        // Cache page coordinates, not viewport rectangles that change on every scroll.
         const sourceEntries = () => {
+          const width = document.body.offsetWidth;
+          const height = document.body.offsetHeight;
+          if (cachedEntries && cachedEntries.width === width && cachedEntries.height === height) {
+            return cachedEntries.entries;
+          }
+          const scrollY = window.scrollY;
           const byLine = new Map();
-          for (const entry of markerEntries()) {
-            const rect = entry.element.getBoundingClientRect();
+          for (const element of document.querySelectorAll(markerSelector)) {
+            const line = Number(element.dataset.sourceLine || "1");
+            if (!Number.isFinite(line)) continue;
+            const rect = element.getBoundingClientRect();
             if (rect.height <= 0 || rect.width <= 0) continue;
-            const existing = byLine.get(entry.line);
-            if (!existing || rect.height < existing.rect.height) {
-              byLine.set(entry.line, { element: entry.element, line: entry.line, rect });
+            const existing = byLine.get(line);
+            if (!existing || rect.height < existing.height) {
+              byLine.set(line, { element, line, top: scrollY + rect.top, height: rect.height });
             }
           }
-          return Array.from(byLine.values());
+          const entries = Array.from(byLine.values());
+          cachedEntries = { width, height, entries };
+          return entries;
         };
+        const isCollapsedSummary = entry =>
+          entry.element.tagName === "SUMMARY" && !entry.element.parentElement.open;
         const sourcePositionForPageOffset = offset => {
           const entries = sourceEntries();
           if (!entries.length) return null;
-          const position = offset - window.scrollY;
           let previous = null;
           let next = null;
           for (const entry of entries) {
-            if (entry.rect.top <= position) {
+            if (entry.top <= offset) {
               previous = entry;
             } else {
               next = entry;
@@ -148,12 +190,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
             }
           }
           if (!previous) return entries[0].line;
+          if (isCollapsedSummary(previous)) return previous.line;
           if (next && next.line !== previous.line) {
-            const height = next.rect.top - previous.rect.top;
-            const progress = height > 0 ? clampedProgress((position - previous.rect.top) / height) : 0;
+            const height = next.top - previous.top;
+            const progress = height > 0 ? clampedProgress((offset - previous.top) / height) : 0;
             return previous.line + progress * (next.line - previous.line);
           }
-          const progress = previous.rect.height > 0 ? clampedProgress((position - previous.rect.top) / previous.rect.height) : 0;
+          const progress = previous.height > 0 ? clampedProgress((offset - previous.top) / previous.height) : 0;
           return previous.line + progress;
         };
         const scrollToSourcePosition = targetPosition => {
@@ -173,15 +216,19 @@ struct MarkdownPreviewView: NSViewRepresentable {
               break;
             }
           }
-          const previousTop = window.scrollY + previous.rect.top;
+          const previousTop = previous.top;
+          if (isCollapsedSummary(previous)) {
+            window.scrollTo({ top: previousTop });
+            return;
+          }
           let top = previousTop;
           if (next && next.line !== previous.line) {
-            const nextTop = window.scrollY + next.rect.top;
+            const nextTop = next.top;
             const progress = clampedProgress((targetPosition - previous.line) / (next.line - previous.line));
             top = previousTop + (nextTop - previousTop) * progress;
           } else {
             const progress = clampedProgress(targetPosition - Math.floor(targetPosition));
-            top = previousTop + previous.rect.height * progress;
+            top = previousTop + previous.height * progress;
           }
           window.scrollTo({ top });
         };
@@ -200,7 +247,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           }
         };
         const isRestoreTokenActive = token => isRestoring && token === restoreToken;
-        return { sourcePositionForPageOffset, scrollToSourcePosition, setActive, beginRestore, endRestore, isRestoreTokenActive };
+        return { setAllDetails, hasDetails: details.length > 0, sourcePositionForPageOffset, scrollToSourcePosition, setActive, beginRestore, endRestore, isRestoreTokenActive };
       })();
       const report = () => {
         scheduled = false;
@@ -245,6 +292,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
     """
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var renderTask: Task<Void, Never>?
+        var navigation: WKNavigation?
+        var isLoading: Bool { renderTask != nil || navigation != nil }
+
+        func cancelRender() {
+            guard let renderTask else { return }
+            renderTask.cancel()
+            self.renderTask = nil
+            metadataKey = ""
+            body = ""
+        }
+
         var metadataKey = ""
         var body = ""
         var sourcePosition = 1.0
@@ -252,10 +311,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var reportedSourcePosition: Double?
         var onSourcePositionChange: (Double) -> Void
         var onOpenPostLink: (URL) -> Void
-        var onPreviewReady: () -> Void
+        var onPreviewReady: (DetailsToggle?) -> Void
         let resourceSchemeHandler = PreviewResourceSchemeHandler()
 
-        init(onSourcePositionChange: @escaping (Double) -> Void, onOpenPostLink: @escaping (URL) -> Void, onPreviewReady: @escaping () -> Void) {
+        init(onSourcePositionChange: @escaping (Double) -> Void, onOpenPostLink: @escaping (URL) -> Void, onPreviewReady: @escaping (DetailsToggle?) -> Void) {
             self.onSourcePositionChange = onSourcePositionChange
             self.onOpenPostLink = onOpenPostLink
             self.onPreviewReady = onPreviewReady
@@ -277,6 +336,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard !isLoading else { return }
             if message.name == "openPostLink",
                let href = message.body as? String,
                let url = URL(string: href),
@@ -285,8 +345,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
                     self.onOpenPostLink(url)
                 }
             } else if message.name == "previewReady" {
-                if isActive {
-                    onPreviewReady()
+                guard isActive else { return }
+                if message.body as? Bool == true, let webView = message.webView {
+                    onPreviewReady { [weak webView] open in
+                        webView?.evaluateJavaScript("window.astroPaperScrollSync?.setAllDetails(\(open));")
+                    }
+                } else {
+                    onPreviewReady(nil)
                 }
             } else if message.name == "sourcePosition", let position = message.body as? Double {
                 reportedSourcePosition = position
@@ -299,7 +364,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            setPreviewActive(isActive, in: webView)
+            guard self.navigation === navigation else { return }
+            self.navigation = nil
+            guard isActive, renderTask == nil else { return }
+            setPreviewActive(true, in: webView)
             scrollToSourcePosition(in: webView)
         }
 
@@ -323,7 +391,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
                 didRevealReady = true;
                 requestAnimationFrame(() => {
                   requestAnimationFrame(() => {
-                    window.webkit.messageHandlers.previewReady.postMessage(true);
+                    window.webkit.messageHandlers.previewReady.postMessage(Boolean(scrollSync?.hasDetails));
                   });
                 });
               };

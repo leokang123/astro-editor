@@ -1,5 +1,5 @@
 import {postLinkMarkdown} from "./post-link.mjs";
-import {history, historyKeymap, indentWithTab, standardKeymap} from "@codemirror/commands";
+import {history, historyKeymap, indentWithTab, isolateHistory, standardKeymap} from "@codemirror/commands";
 import {closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete";
 import {markdown} from "@codemirror/lang-markdown";
 import {syntaxHighlighting, HighlightStyle, bracketMatching} from "@codemirror/language";
@@ -19,6 +19,7 @@ let currentDocumentID = "";
 let suppressChange = false;
 let pendingTextChange = 0;
 let currentFindQuery = "";
+let pendingSearch = 0;
 
 const post = (name, body) => {
   window.webkit?.messageHandlers?.[name]?.postMessage(body);
@@ -84,8 +85,8 @@ const searchHighlightField = StateField.define({
 });
 
 const findRanges = query => {
+  if (!query || !view.state.doc.length) return [];
   const text = view.state.doc.toString();
-  if (!query || !text) return [];
 
   const needle = query.toLocaleLowerCase();
   const haystack = text.toLocaleLowerCase();
@@ -107,8 +108,7 @@ const currentMatchIndex = ranges => {
   return (nextIndex >= 0 ? nextIndex : 0) + 1;
 };
 
-const reportFindStatus = (query, replacementCount = null) => {
-  const ranges = findRanges(query);
+const reportFindStatus = (query, ranges, replacementCount = null) => {
   post("findStatus", {
     current: query ? currentMatchIndex(ranges) : 0,
     total: query ? ranges.length : 0,
@@ -116,25 +116,30 @@ const reportFindStatus = (query, replacementCount = null) => {
   });
 };
 
-const updateSearchHighlights = (query, replacementCount = null) => {
-  const ranges = findRanges(query);
+const updateSearchHighlights = (query, ranges, replacementCount = null, selected = null) => {
+  if (pendingSearch) {
+    window.cancelAnimationFrame(pendingSearch);
+    pendingSearch = 0;
+  }
   const decoration = Decoration.mark({class: "cm-searchMatch"});
+  const effects = [searchHighlightEffect.of(Decoration.set(
+    ranges.map(range => decoration.range(range.from, range.to)),
+    true
+  ))];
+  if (selected) effects.push(EditorView.scrollIntoView(selected.from, {y: "center"}));
   view.dispatch({
-    effects: searchHighlightEffect.of(Decoration.set(
-      ranges.map(range => decoration.range(range.from, range.to)),
-      true
-    ))
+    selection: selected ? {anchor: selected.from, head: selected.to} : undefined,
+    effects
   });
-  reportFindStatus(query, replacementCount);
+  reportFindStatus(query, ranges, replacementCount);
 };
 
-const findRange = (query, direction, moveFromSelection) => {
-  const ranges = findRanges(query);
+const findRange = (ranges, direction, moveFromSelection) => {
   if (!ranges.length) return null;
 
   const selection = view.state.selection.main;
   if (direction < 0) {
-    const start = Math.max((moveFromSelection ? selection.from : selection.to) - 1, 0);
+    const start = (moveFromSelection ? selection.from : selection.to) - 1;
     for (let index = ranges.length - 1; index >= 0; index -= 1) {
       if (ranges[index].from <= start) return ranges[index];
     }
@@ -145,18 +150,11 @@ const findRange = (query, direction, moveFromSelection) => {
   return ranges.find(range => range.from >= start) || ranges[0];
 };
 
-const selectFindRange = (query, direction, moveFromSelection) => {
-  const range = findRange(query, direction, moveFromSelection);
-  if (!range) {
-    updateSearchHighlights(query);
-    return false;
-  }
-  view.dispatch({
-    selection: {anchor: range.from, head: range.to},
-    effects: EditorView.scrollIntoView(range.from, {y: "center"})
-  });
-  updateSearchHighlights(query);
-  return true;
+const selectFindRange = (query, direction, moveFromSelection, replacementCount = null) => {
+  const ranges = findRanges(query);
+  const range = findRange(ranges, direction, moveFromSelection);
+  updateSearchHighlights(query, ranges, replacementCount, range);
+  return !!range;
 };
 
 const selectionMatches = query => {
@@ -167,8 +165,7 @@ const selectionMatches = query => {
 
 const replaceCurrent = (query, replacement) => {
   if (!query) return false;
-  if (!selectionMatches(query) && !selectFindRange(query, 1, true)) {
-    updateSearchHighlights(query, 0);
+  if (!selectionMatches(query) && !selectFindRange(query, 1, true, 0)) {
     return false;
   }
 
@@ -177,8 +174,7 @@ const replaceCurrent = (query, replacement) => {
     changes: {from: selection.from, to: selection.to, insert: replacement},
     selection: {anchor: selection.from + replacement.length}
   });
-  selectFindRange(query, 1, true);
-  updateSearchHighlights(query, 1);
+  selectFindRange(query, 1, true, 1);
   return true;
 };
 
@@ -186,7 +182,7 @@ const replaceAll = (query, replacement) => {
   const changes = findRanges(query).map(range => ({from: range.from, to: range.to, insert: replacement}));
   if (!query) return 0;
   if (!changes.length) {
-    updateSearchHighlights(query, 0);
+    updateSearchHighlights(query, [], 0);
     return 0;
   }
 
@@ -194,7 +190,7 @@ const replaceAll = (query, replacement) => {
     changes,
     selection: {anchor: changes[0].from + replacement.length}
   });
-  updateSearchHighlights(query, changes.length);
+  updateSearchHighlights(query, findRanges(query), changes.length);
   return changes.length;
 };
 
@@ -327,9 +323,15 @@ const editorExtensions = [
         scheduleTextChange();
       }
       if (update.docChanged && currentFindQuery) {
-        window.requestAnimationFrame(() => updateSearchHighlights(currentFindQuery));
-      } else if (update.selectionSet && currentFindQuery) {
-        reportFindStatus(currentFindQuery);
+        if (!pendingSearch) {
+          pendingSearch = window.requestAnimationFrame(() => {
+            pendingSearch = 0;
+            updateSearchHighlights(currentFindQuery, findRanges(currentFindQuery));
+          });
+        }
+      } else if (update.selectionSet && currentFindQuery && !pendingSearch &&
+                 !update.transactions.some(tr => tr.effects.some(effect => effect.is(searchHighlightEffect)))) {
+        reportFindStatus(currentFindQuery, findRanges(currentFindQuery));
       }
       if (update.docChanged || update.selectionSet || update.viewportChanged) {
         reportSourcePosition();
@@ -422,6 +424,24 @@ window.astroPaperEditor = {
   insertPostLink(document) {
     this.insertText(postLinkMarkdown(document));
   },
+  insertDetails() {
+    const {from, to} = view.state.selection.main;
+    const doc = view.state.doc;
+    const before = from === doc.lineAt(from).from ? "" : "\n\n";
+    const after = to === doc.lineAt(to).to ? "" : "\n\n";
+    const prefix = before + "<details>\n<summary>";
+    const title = "Summary";
+    const body = doc.sliceString(from, to) || "Content";
+    const insert = prefix + title + "</summary>\n\n" + body + "\n\n</details>" + after;
+    const anchor = from + prefix.length;
+    view.dispatch({
+      changes: {from, to, insert},
+      selection: {anchor, head: anchor + title.length},
+      annotations: isolateHistory.of("full"),
+      scrollIntoView: true
+    });
+    view.focus();
+  },
   insertText(text) {
     const transaction = view.state.replaceSelection(text || "");
     view.dispatch(transaction);
@@ -430,7 +450,7 @@ window.astroPaperEditor = {
   setFindQuery(query) {
     currentFindQuery = query || "";
     if (!currentFindQuery) {
-      updateSearchHighlights("");
+      updateSearchHighlights("", []);
       return;
     }
     selectFindRange(currentFindQuery, 1, false);

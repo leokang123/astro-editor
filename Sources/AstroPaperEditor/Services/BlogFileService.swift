@@ -17,7 +17,7 @@ struct BlogFileService {
         return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    func scan(projectRoot: URL, sortOption: SidebarSortOption) throws -> [BlogNode] {
+    func scan(projectRoot: URL, sortOption: SidebarSortOption) async throws -> [BlogNode] {
         let root = blogRoot(for: projectRoot)
         return try scanDirectory(root, blogRoot: root, sortOption: sortOption)
     }
@@ -39,6 +39,51 @@ struct BlogFileService {
         let fallbackTitle = url.deletingPathExtension().lastPathComponent
         let markdown = try frontmatterPrefix(at: url)
         return Frontmatter.parseFrontmatter(from: markdown, fallbackTitle: fallbackTitle)
+    }
+
+    func postLinkDocuments(in tree: [BlogNode], excluding currentPath: String?) async throws -> [PostLinkDocument] {
+        return try documentNodes(from: tree).compactMap { node in
+            try Task.checkCancellation()
+            guard node.relativePath != currentPath,
+                  !node.url.lastPathComponent.hasPrefix("_"),
+                  node.url.pathExtension == "md" else { return nil }
+            let summary = try postSummary(at: node.url)
+            return PostLinkDocument(
+                id: node.id,
+                title: summary.title,
+                relativePath: node.relativePath,
+                slug: summary.slug
+            )
+        }
+    }
+
+    func featuredDocuments(in tree: [BlogNode]) async throws -> [FeaturedDocument] {
+        try documentNodes(from: tree).compactMap { node in
+            try Task.checkCancellation()
+            let summary = try postSummary(at: node.url)
+            guard summary.featured else { return nil }
+            return FeaturedDocument(
+                id: node.id,
+                title: summary.title,
+                relativePath: node.relativePath,
+                url: node.url
+            )
+        }
+    }
+
+    private func postSummary(at url: URL) throws -> (title: String, featured: Bool, slug: String?) {
+        try Frontmatter.postSummary(from: frontmatterPrefix(at: url), fallbackTitle: url.deletingPathExtension().lastPathComponent)
+    }
+
+    func documentNodes(from nodes: [BlogNode]) -> [BlogNode] {
+        nodes.flatMap { node -> [BlogNode] in
+            switch node.kind {
+            case .document:
+                return [node]
+            case .category:
+                return documentNodes(from: node.children)
+            }
+        }
     }
 
     func writeDocument(_ document: BlogDocument) throws {
@@ -125,11 +170,13 @@ struct BlogFileService {
     }
 
     private func scanDirectory(_ directory: URL, blogRoot: URL, sortOption: SidebarSortOption) throws -> [BlogNode] {
+        try Task.checkCancellation()
         let entries = try FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey],
             options: [.skipsHiddenFiles]
         ).map { url in
+            try Task.checkCancellation()
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey])
             return (
                 url: url,
@@ -139,7 +186,8 @@ struct BlogFileService {
             )
         }
 
-        let sorted = entries.sorted { lhs, rhs in
+        let sorted = try entries.sorted { lhs, rhs in
+            try Task.checkCancellation()
             let lhsIsDirectory = lhs.isDirectory
             let rhsIsDirectory = rhs.isDirectory
             if lhsIsDirectory != rhsIsDirectory { return lhsIsDirectory }
@@ -147,6 +195,7 @@ struct BlogFileService {
         }
 
         return try sorted.compactMap { entry in
+            try Task.checkCancellation()
             let url = entry.url
             let relativePath = Self.relativePath(from: blogRoot, to: url)
             if entry.isDirectory {

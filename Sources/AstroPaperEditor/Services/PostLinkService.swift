@@ -2,7 +2,7 @@ import Foundation
 import JavaScriptCore
 
 struct PostLinkService {
-    func documentID(for url: URL, in documents: [PostLinkDocument]) throws -> String? {
+    func documentID(for url: URL, in documents: [PostLinkDocument]) async throws -> String? {
         let scriptURL = Bundle.main.url(forResource: "post-link.bundle", withExtension: "js", subdirectory: "CodeMirror")
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("Resources/CodeMirror/post-link.bundle.js")
@@ -13,6 +13,7 @@ struct PostLinkService {
         let targetPath = normalizedPath(url.path)
 
         for document in documents {
+            try Task.checkCancellation()
             let data = try JSONEncoder().encode(document)
             let payload = try JSONSerialization.jsonObject(with: data)
             guard let path = pathFunction?.call(withArguments: [payload])?.toString(),

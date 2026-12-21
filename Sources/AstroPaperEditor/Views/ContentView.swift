@@ -188,7 +188,7 @@ struct ContentView: View {
                     onRegisterBodyProvider: store.setEditorBodyProvider,
                     onRegisterSourcePositionProvider: store.setEditorSourcePositionProvider,
                     onInsertImages: store.insertImages,
-                    onLoadPostLinks: { try store.postLinkDocuments() },
+                    onLoadPostLinks: { try await store.postLinkDocuments() },
                     onOpenPostLink: store.openPostLink,
                     onSourcePositionChange: store.updateEditorSourcePosition,
                     onFindRequested: store.showEditorFindInterface,

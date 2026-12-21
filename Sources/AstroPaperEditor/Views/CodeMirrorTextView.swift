@@ -17,6 +17,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
     var onRegisterBodyProvider: (((() -> String?)?) -> Void)
     var onRegisterSourcePositionProvider: (((() -> Double?)?) -> Void)
     var onInsertImages: ([PastedImage]) -> String
+    var onRegisterDetailsInserter: ((() -> Void)?) -> Void
     var onRegisterPostLinkInserter: (((PostLinkDocument) -> Void)?) -> Void
     var onTogglePreview: (() -> Void)?
     var onFindRequested: (() -> Void)?
@@ -53,6 +54,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         webView.editorCoordinator = context.coordinator
+        context.coordinator.onRegisterDetailsInserter = onRegisterDetailsInserter
         context.coordinator.onRegisterPostLinkInserter = onRegisterPostLinkInserter
         context.coordinator.webView = webView
         context.coordinator.registerProviders()
@@ -84,6 +86,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.onRegisterDetailsInserter?(nil)
         coordinator.onRegisterPostLinkInserter?(nil)
         coordinator.onRegisterBodyProvider(nil)
         coordinator.onRegisterSourcePositionProvider(nil)
@@ -110,6 +113,7 @@ struct CodeMirrorTextView: NSViewRepresentable {
         var onFindRequested: (() -> Void)?
         var onFindStatusChange: ((Int, Int, Int?) -> Void)?
         var onEditorReady: () -> Void
+        var onRegisterDetailsInserter: (((() -> Void)?) -> Void)?
         var onRegisterPostLinkInserter: ((((PostLinkDocument) -> Void)?) -> Void)?
         weak var webView: WKWebView?
 
@@ -210,14 +214,13 @@ struct CodeMirrorTextView: NSViewRepresentable {
                 }
             }
 
-            if lastFindQuery != findQuery {
-                lastFindQuery = findQuery
-                setFindQuery(findQuery)
-            }
             if lastFindGeneration != findGeneration {
                 lastFindGeneration = findGeneration
                 find(findQuery: findQuery, direction: findDirection)
+            } else if lastFindQuery != findQuery {
+                setFindQuery(findQuery)
             }
+            lastFindQuery = findQuery
             if lastReplaceGeneration != replaceGeneration {
                 lastReplaceGeneration = replaceGeneration
                 replaceCurrent(findQuery: findQuery, replacement: replaceText)
@@ -239,6 +242,9 @@ struct CodeMirrorTextView: NSViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             switch message.name {
             case "editorReady":
+                onRegisterDetailsInserter? { [weak self] in
+                    self?.evaluate("window.astroPaperEditor?.insertDetails();")
+                }
                 onRegisterPostLinkInserter? { [weak self] document in
                     self?.insertPostLink(document)
                 }

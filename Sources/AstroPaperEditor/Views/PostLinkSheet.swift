@@ -1,24 +1,27 @@
 import SwiftUI
 
 struct PostLinkSheet: View {
-    let loadDocuments: () throws -> [PostLinkDocument]
+    let loadDocuments: () async throws -> [PostLinkDocument]
     let onSelect: (PostLinkDocument) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var documents: [PostLinkDocument] = []
+    @State private var isLoading = true
     @State private var query = ""
     @State private var errorMessage: String?
     @FocusState private var searchIsFocused: Bool
 
     private var matches: [PostLinkDocument] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return documents }
         return documents.filter {
-            search.isEmpty || $0.title.localizedStandardContains(search)
+            $0.title.localizedStandardContains(search)
                 || $0.relativePath.localizedStandardContains(search)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let results = matches
+        return VStack(alignment: .leading, spacing: 14) {
             Text("Insert Post Link")
                 .font(.title2)
                 .fontWeight(.semibold)
@@ -26,19 +29,22 @@ struct PostLinkSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($searchIsFocused)
                 .onSubmit {
-                    if let document = matches.first { onSelect(document) }
+                    if let document = results.first { onSelect(document) }
                 }
 
-            if let errorMessage {
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage {
                 Text(errorMessage)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if matches.isEmpty {
+            } else if results.isEmpty {
                 Text(documents.isEmpty ? "No other posts to link to." : "No matching posts.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(matches) { document in
+                List(results) { document in
                     Button {
                         onSelect(document)
                     } label: {
@@ -69,13 +75,17 @@ struct PostLinkSheet: View {
         }
         .padding(20)
         .frame(width: 560, height: 400)
-        .onAppear {
+        .task {
+            searchIsFocused = true
             do {
-                documents = try loadDocuments()
+                let posts = try await loadDocuments()
+                try Task.checkCancellation()
+                documents = posts
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
-            searchIsFocused = true
+            isLoading = false
         }
     }
 }

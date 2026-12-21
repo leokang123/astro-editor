@@ -70,6 +70,7 @@ final class BlogStore: ObservableObject {
     private let siteSettingsService = SiteSettingsService()
     private let maxBuildLogLength = 20_000
     private let documentSession = DocumentSession()
+    private var postLinkTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var buildTask: Task<Void, Never>?
     private static let lastProjectRootKey = "lastProjectRoot"
@@ -329,14 +330,13 @@ final class BlogStore: ObservableObject {
         let root = projectRoot
         let service = fileService
         let sortOption = sidebarSortOption
+        postLinkTask?.cancel()
         scanTask?.cancel()
         statusText = "Scanning posts..."
 
         scanTask = Task {
             do {
-                let scannedTree = try await Task.detached(priority: .userInitiated) {
-                    try service.scan(projectRoot: root, sortOption: sortOption)
-                }.value
+                let scannedTree = try await service.scan(projectRoot: root, sortOption: sortOption)
                 guard !Task.isCancelled, projectRoot == root else { return }
                 tree = scannedTree
                 statusText = "Scanned posts"
@@ -476,6 +476,7 @@ final class BlogStore: ObservableObject {
     }
 
     func toggleEditorMode() {
+        postLinkTask?.cancel()
         guard canTogglePreview else { return }
         previewDocumentID = currentDocument?.fileURL.path
         if editorMode == .edit {
@@ -934,6 +935,7 @@ final class BlogStore: ObservableObject {
     @Published var isPulling = false
 
     func pullGit() {
+        postLinkTask?.cancel()
         guard hasProject, gitController.canRunOperation else { return }
         guard confirmDiscardOrSaveChanges() else { return }
         let root = projectRoot
@@ -1046,6 +1048,7 @@ final class BlogStore: ObservableObject {
     }
 
     private func handleUnavailableProject() {
+        postLinkTask?.cancel()
         scanTask?.cancel()
         recomputeDirtyState()
 
@@ -1160,45 +1163,32 @@ final class BlogStore: ObservableObject {
         statusText = "Saved social links"
     }
 
-    func postLinkDocuments(includeCurrentDocument: Bool = false) throws -> [PostLinkDocument] {
-        try documentNodes(from: tree).compactMap { node in
-            guard (includeCurrentDocument || node.url != currentDocument?.fileURL),
-                  !node.url.lastPathComponent.hasPrefix("_"),
-                  node.url.pathExtension == "md" else { return nil }
-            let frontmatter = try fileService.readFrontmatter(at: node.url)
-            return PostLinkDocument(
-                id: node.id,
-                title: frontmatter.title,
-                relativePath: node.relativePath,
-                slug: frontmatter.postLinkSlug
-            )
-        }
+    func postLinkDocuments() async throws -> [PostLinkDocument] {
+        try await fileService.postLinkDocuments(in: tree, excluding: currentDocument?.relativePath)
     }
 
     func openPostLink(_ url: URL) {
-        do {
-            let documents = try postLinkDocuments(includeCurrentDocument: true)
-            guard let id = try PostLinkService().documentID(for: url, in: documents) else {
-                message = AppMessage(text: "Could not find a post for \(url.path).")
-                return
+        guard editorMode == .preview, !isPulling else { return }
+        postLinkTask?.cancel()
+        postLinkTask = Task {
+            do {
+                let documents = try await fileService.postLinkDocuments(in: tree, excluding: nil)
+                let id = try await PostLinkService().documentID(for: url, in: documents)
+                guard !Task.isCancelled, activeSheet == nil else { return }
+                guard let id else {
+                    message = AppMessage(text: "Could not find a post for \(url.path).")
+                    return
+                }
+                selectNode(id: id)
+            } catch {
+                guard !Task.isCancelled, activeSheet == nil else { return }
+                message = AppMessage(text: error.localizedDescription)
             }
-            selectNode(id: id)
-        } catch {
-            message = AppMessage(text: error.localizedDescription)
         }
     }
 
-    func featuredDocuments() throws -> [FeaturedDocument] {
-        try documentNodes(from: tree).compactMap { node in
-            let frontmatter = try fileService.readFrontmatter(at: node.url)
-            guard frontmatter.featured == true else { return nil }
-            return FeaturedDocument(
-                id: node.id,
-                title: frontmatter.title,
-                relativePath: node.relativePath,
-                url: node.url
-            )
-        }
+    func featuredDocuments() async throws -> [FeaturedDocument] {
+        try await fileService.featuredDocuments(in: tree)
     }
 
     func confirmTermination() -> NSApplication.TerminateReply {
@@ -1268,7 +1258,7 @@ final class BlogStore: ObservableObject {
 
     private func directDocumentNodes(in parent: URL) -> [BlogNode] {
         let parentPath = parent.path
-        return documentNodes(from: tree).filter { node in
+        return fileService.documentNodes(from: tree).filter { node in
             node.url.deletingLastPathComponent().standardizedFileURL.path == parentPath
         }
     }
@@ -1282,6 +1272,7 @@ final class BlogStore: ObservableObject {
     }
 
     private func openDocument(at url: URL, relativePath: String, sourcePosition: Double = 1) throws {
+        postLinkTask?.cancel()
         let document = try fileService.readDocument(at: url, blogRoot: blogRoot)
         documentSession.open(document)
         documentSession.updateSourcePosition(sourcePosition)
@@ -1291,6 +1282,7 @@ final class BlogStore: ObservableObject {
     }
 
     private func closeCurrentDocument() {
+        postLinkTask?.cancel()
         currentDocument = nil
         previewDocumentID = nil
         documentSession.close()
@@ -1335,17 +1327,6 @@ final class BlogStore: ObservableObject {
             let title = node.relativePath.isEmpty ? node.name : node.relativePath
             destinations.append(CategoryDestination(id: node.id, title: title, url: node.url))
             appendCategories(from: node.children, into: &destinations)
-        }
-    }
-
-    private func documentNodes(from nodes: [BlogNode]) -> [BlogNode] {
-        nodes.flatMap { node -> [BlogNode] in
-            switch node.kind {
-            case .document:
-                return [node]
-            case .category:
-                return documentNodes(from: node.children)
-            }
         }
     }
 }

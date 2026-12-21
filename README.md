@@ -105,6 +105,19 @@ Preview mode renders the current Markdown post inside the app.
 
 The preview supports common Markdown output, local images, tables, Mermaid diagrams, and math rendering when the project includes the required AstroPaper assets.
 
+In Edit mode, use **Insert Details** beside **Insert Post Link** to wrap selected text or insert an empty template. Type over the selected summary to name the section.
+
+```markdown
+<details>
+<summary>What does this term mean?</summary>
+
+Write the **answer** here.
+
+</details>
+```
+
+In Preview, click a summary to toggle its answer. **Expand All** and **Collapse All** also affect nested sections. These controls leave the Markdown unchanged. Use `<details open>` in the file to start a section expanded.
+
 ### Known Preview Limitations
 
 The in-app preview currently renders Markdown with a line-based parser. AST-based renderers such as `swift-markdown` parse the document structure first, so they can handle nested Markdown more reliably. Because of this difference, some Markdown syntax inside lists, code blocks, or complex nested documents may not render the same way in the app preview.
